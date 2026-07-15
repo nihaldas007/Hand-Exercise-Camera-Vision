@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart AI Web Control</title>
+    
+    <style>
+        body { font-family: Arial, sans-serif; background-color: #222; color: white; text-align: center; margin: 0; padding: 20px; }
+        .ui-panel { display: flex; justify-content: center; gap: 15px; margin-top: 15px; }
+        button { padding: 12px 24px; font-size: 16px; font-weight: bold; cursor: pointer; border: none; border-radius: 5px; transition: 0.2s; }
+        button:active { transform: scale(0.95); }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        #btn-connect { background-color: #28a745; color: white; }
+        #btn-mode { background-color: #007bff; color: white; }
+        .status-box { margin-top: 20px; font-size: 26px; font-weight: bold; }
+        .led-on { color: #00ff00; }
+        .led-off { color: #ff0000; }
+        
+        .video-container {
+            position: relative;
+            width: 640px;
+            height: 480px;
+            margin: 20px auto 0 auto; 
+        }
+        video, canvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 640px; height: 480px;
+            border-radius: 10px;
+            transform: scaleX(-1); /* Mirror effect */
+        }
+        video { border: 3px solid #555; background-color: #000; }
+        canvas { pointer-events: none; z-index: 10; }
+        
+        #loading-text {
+            position: absolute;
+            top: 50%; left: 50%; transform: translate(-50%, -50%);
+            font-size: 24px; color: #ffeb3b; font-weight: bold;
+            z-index: 20; 
+            background-color: rgba(0,0,0,0.7);
+            padding: 10px 20px; border-radius: 8px;
+        }
+    </style>
+</head>
+<body>
+
+    <h2>Smart AI Web Control</h2>
+    
+    <div class="ui-panel">
+        <button id="btn-connect">🔌 Connect Arduino</button>
+        <button id="btn-mode" disabled>⏳ Downloading AI...</button> 
+    </div>
+
+    <div class="status-box">
+        LED STATUS: <span id="led-status" class="led-on">ON</span>
+    </div>
+
+    <div class="video-container">
+        <div id="loading-text">Starting Camera & AI...</div>
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="output_canvas" width="640" height="480"></canvas>
+    </div>
+
+    <!-- USING MODERN ES MODULES FOR THE NEW TASKS API -->
+    <script type="module">
+        import {
+            HandLandmarker,
+            FaceLandmarker,
+            FilesetResolver,
+            DrawingUtils
+        } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/vision_bundle.mjs";
+
+        // --- 1. SERIAL CONNECTION ---
+        let port;
+        let writer;
+        let ledIsOn = true;
+
+        const btnConnect = document.getElementById('btn-connect');
+        btnConnect.addEventListener('click', async () => {
+            try {
+                port = await navigator.serial.requestPort();
+                await port.open({ baudRate: 9600 });
+                writer = port.writable.getWriter();
+                btnConnect.innerText = "✅ Arduino Connected";
+                btnConnect.style.backgroundColor = "#555";
+                sendSerialData('1'); 
+            } catch (err) {
+                console.error(err);
+                alert("Failed to connect to Arduino.");
+            }
+        });
+
+        async function sendSerialData(data) {
+            if (writer) {
+                const encoder = new TextEncoder();
+                await writer.write(encoder.encode(data));
+            }
+        }
+
+        function updateLEDUI(state) {
+            if (ledIsOn === state) return; 
+            ledIsOn = state;
+            const statusEl = document.getElementById('led-status');
+            statusEl.innerText = state ? "ON" : "OFF";
+            statusEl.className = state ? "led-on" : "led-off";
+            sendSerialData(state ? '1' : '0');
+        }
+
+        // --- 2. GLOBAL VARIABLES ---
+        let currentMode = "EYE";
+        let handLandmarker;
+        let faceLandmarker;
+        
+        const video = document.getElementById('webcam');
+        const canvas = document.getElementById('output_canvas');
+        const canvasCtx = canvas.getContext('2d');
+        const loadingText = document.getElementById('loading-text');
+        const btnMode = document.getElementById('btn-mode');
+        const drawingUtils = new DrawingUtils(canvasCtx);
+
+        // Eye tracking config
+        let eyesClosedStartTime = null;
+        const REQUIRED_CLOSED_MS = 2000; 
+        const CLOSED_THRESHOLD = 0.02; 
+
+        btnMode.addEventListener('click', () => {
+            currentMode = currentMode === "EYE" ? "HAND" : "EYE";
+            btnMode.innerText = `🔄 Mode: ${currentMode}`;
+            eyesClosedStartTime = null; 
+            canvasCtx.clearRect(0, 0, canvas.width, canvas.height);
+        });
+
+        // --- 3. INITIALIZE MODERN AI MODELS ---
+        async function loadAI() {
+            try {
+                // Download the WebAssembly core
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+                );
+
+                // Load Hand Model
+                loadingText.innerText = "Loading Hand AI...";
+                handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO",
+                    numHands: 1
+                });
+
+                // Load Face Model
+                loadingText.innerText = "Loading Eye AI...";
+                faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO",
+                    numFaces: 1,
+                    outputFaceBlendshapes: false
+                });
+
+                // Start Camera
+                loadingText.innerText = "Starting Camera...";
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+                video.srcObject = stream;
+                
+                video.addEventListener("loadeddata", () => {
+                    loadingText.style.display = "none";
+                    btnMode.innerText = "🔄 Mode: EYE";
+                    btnMode.disabled = false;
+                    predictWebcam(); // Start loop
+                });
+
+            } catch (err) {
+                console.error(err);
+                loadingText.style.color = "red";
+                loadingText.innerText = "Error: " + err.message;
+            }
+        }
+
+        // --- 4. MAIN PROCESSING LOOP ---
+        let lastVideoTime = -1;
+
+        async function predictWebcam() {
+            // Check if there is a new frame to process
+            if (video.currentTime !== lastVideoTime) {
+                lastVideoTime = video.currentTime;
+                
+                canvasCtx.clearRect(0, 0, canvas.width, canvas.height);
+                let startTimeMs = performance.now();
+
+                // === EYE MODE LOGIC ===
+                if (currentMode === "EYE" && faceLandmarker) {
+                    const results = faceLandmarker.detectForVideo(video, startTimeMs);
+                    
+                    if (results.faceLandmarks && results.faceLandmarks.length > 0) {
+                        const landmarks = results.faceLandmarks[0];
+                        
+                        // Calculate eye height
+                        const rightEyeHeight = Math.abs(landmarks[159].y - landmarks[145].y);
+                        const leftEyeHeight = Math.abs(landmarks[386].y - landmarks[374].y);
+
+                        if (leftEyeHeight < CLOSED_THRESHOLD && rightEyeHeight < CLOSED_THRESHOLD) {
+                            if (eyesClosedStartTime === null) {
+                                eyesClosedStartTime = Date.now();
+                            } else if (Date.now() - eyesClosedStartTime >= REQUIRED_CLOSED_MS) {
+                                updateLEDUI(false);
+                            }
+                            
+                            // Visual Timer UI
+                            if (ledIsOn) {
+                                canvasCtx.save();
+                                canvasCtx.translate(canvas.width, 0);
+                                canvasCtx.scale(-1, 1);
+                                canvasCtx.fillStyle = "cyan";
+                                canvasCtx.font = "30px Arial";
+                                let elapsed = ((Date.now() - eyesClosedStartTime) / 1000).toFixed(1);
+                                canvasCtx.fillText(`Closing... ${elapsed}s`, 40, 50);
+                                canvasCtx.restore();
+                            }
+                        } else {
+                            eyesClosedStartTime = null;
+                            updateLEDUI(true);
+                        }
+                    }
+                } 
+                
+                // === HAND MODE LOGIC ===
+                else if (currentMode === "HAND" && handLandmarker) {
+                    const results = handLandmarker.detectForVideo(video, startTimeMs);
+                    
+                    if (results.landmarks && results.landmarks.length > 0) {
+                        const hand = results.landmarks[0];
+                        
+                        // Draw skeleton using built-in DrawingUtils
+                        drawingUtils.drawConnectors(hand, HandLandmarker.HAND_CONNECTIONS, { color: "#00FF00", lineWidth: 3 });
+                        drawingUtils.drawLandmarks(hand, { color: "#FF0000", lineWidth: 2, radius: 3 });
+
+                        let fingersUp = 0;
+                        if (hand[8].y < hand[6].y) fingersUp++;   // Index
+                        if (hand[12].y < hand[10].y) fingersUp++; // Middle
+                        if (hand[16].y < hand[14].y) fingersUp++; // Ring
+                        if (hand[20].y < hand[18].y) fingersUp++; // Pinky
+
+                        if (fingersUp === 0) {
+                            updateLEDUI(false); // ROCK
+                        } else if (fingersUp >= 3) {
+                            updateLEDUI(true);  // PAPER
+                        }
+                    }
+                }
+            }
+            
+            // Loop forever
+            requestAnimationFrame(predictWebcam);
+        }
+
+        // Kick off initialization
+        loadAI();
+    </script>
+</body>
+</html>
