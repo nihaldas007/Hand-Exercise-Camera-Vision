@@ -3,91 +3,49 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Smart AI Web Control</title>
+    <title>Smart AI Web Control (ESP32 WiFi)</title>
     
     <style>
         * { box-sizing: border-box; }
-        body { 
-            font-family: Arial, sans-serif; 
-            background-color: #222; 
-            color: white; 
-            text-align: center; 
-            margin: 0; 
-            padding: 15px; 
-        }
+        body { font-family: Arial, sans-serif; background-color: #222; color: white; text-align: center; margin: 0; padding: 15px; }
         
-        /* Allow buttons to wrap on small screens */
-        .ui-panel { 
-            display: flex; 
-            flex-wrap: wrap;
-            justify-content: center; 
-            gap: 15px; 
-            margin-top: 15px; 
-        }
+        .ui-panel { display: flex; flex-wrap: wrap; justify-content: center; gap: 15px; margin-top: 15px; align-items: center;}
         
-        button { 
-            padding: 12px 24px; 
-            font-size: 16px; 
-            font-weight: bold; 
-            cursor: pointer; 
-            border: none; 
-            border-radius: 5px; 
-            transition: 0.2s; 
-            /* Buttons will stretch on very small phones for easier tapping */
-            flex: 1 1 auto;
-            max-width: 300px;
-        }
+        /* New styling for the IP input field */
+        .ip-input-group { display: flex; gap: 5px; flex: 1 1 auto; max-width: 350px; }
+        input[type="text"] { padding: 12px; font-size: 16px; border-radius: 5px; border: none; flex-grow: 1; text-align: center;}
         
+        button { padding: 12px 24px; font-size: 16px; font-weight: bold; cursor: pointer; border: none; border-radius: 5px; transition: 0.2s; flex: 1 1 auto; max-width: 250px;}
         button:active { transform: scale(0.95); }
         button:disabled { opacity: 0.5; cursor: not-allowed; }
+        
         #btn-connect { background-color: #28a745; color: white; }
         #btn-mode { background-color: #007bff; color: white; }
         .status-box { margin-top: 20px; font-size: 26px; font-weight: bold; }
         .led-on { color: #00ff00; }
         .led-off { color: #ff0000; }
         
-        /* NEW RESPONSIVE CONTAINER */
-        .video-container {
-            position: relative;
-            width: 100%;
-            max-width: 640px;
-            /* Lock the aspect ratio so it doesn't squish */
-            aspect-ratio: 4 / 3;
-            margin: 20px auto 0 auto; 
-        }
-        
-        /* Video and Canvas expand to fill the responsive container */
-        video, canvas {
-            position: absolute;
-            top: 0; left: 0;
-            width: 100%; 
-            height: 100%;
-            border-radius: 10px;
-            transform: scaleX(-1); /* Mirror effect */
-            object-fit: cover;
-        }
-        
+        .video-container { position: relative; width: 100%; max-width: 640px; aspect-ratio: 4 / 3; margin: 20px auto 0 auto; }
+        video, canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border-radius: 10px; transform: scaleX(-1); object-fit: cover; }
         video { border: 3px solid #555; background-color: #000; }
         canvas { pointer-events: none; z-index: 10; }
         
         #loading-text {
-            position: absolute;
-            top: 50%; left: 50%; transform: translate(-50%, -50%);
-            font-size: clamp(16px, 4vw, 24px); /* Scales text dynamically */
-            color: #ffeb3b; font-weight: bold;
-            z-index: 20; 
-            background-color: rgba(0,0,0,0.7);
-            padding: 10px 20px; border-radius: 8px;
-            width: 80%;
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            font-size: clamp(16px, 4vw, 24px); color: #ffeb3b; font-weight: bold;
+            z-index: 20; background-color: rgba(0,0,0,0.7); padding: 10px 20px; border-radius: 8px; width: 80%;
         }
     </style>
 </head>
 <body>
 
-    <h2>Smart AI Web Control</h2>
+    <h2>Smart AI Web Control (WiFi)</h2>
     
     <div class="ui-panel">
-        <button id="btn-connect">🔌 Connect Arduino</button>
+        <div class="ip-input-group">
+            <input type="text" id="esp-ip" placeholder="ESP32 IP (e.g. 192.168.1.50)">
+            <button id="btn-connect">Link ESP32</button>
+        </div>
         <button id="btn-mode" disabled>⏳ Downloading AI...</button> 
     </div>
 
@@ -98,7 +56,6 @@
     <div class="video-container">
         <div id="loading-text">Starting Camera & AI...</div>
         <video id="webcam" autoplay playsinline></video>
-        <!-- The internal resolution stays 640x480 so the AI math remains perfect -->
         <canvas id="output_canvas" width="640" height="480"></canvas>
     </div>
 
@@ -110,47 +67,54 @@
             DrawingUtils
         } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/vision_bundle.mjs";
 
-        // --- 1. SERIAL CONNECTION ---
-        let port;
-        let writer;
+        // --- 1. ESP32 WIFI LOGIC ---
+        let espIpAddress = "";
         let ledIsOn = true;
 
         const btnConnect = document.getElementById('btn-connect');
-        btnConnect.addEventListener('click', async () => {
-            try {
-                if (!navigator.serial) {
-                    alert("Web Serial API is not supported on this device/browser (e.g., Mobile phones).");
-                    return;
-                }
-                port = await navigator.serial.requestPort();
-                await port.open({ baudRate: 9600 });
-                writer = port.writable.getWriter();
-                btnConnect.innerText = "✅ Arduino Connected";
-                btnConnect.style.backgroundColor = "#555";
-                sendSerialData('1'); 
-            } catch (err) {
-                console.error(err);
-                alert("Failed to connect to Arduino.");
+        const ipInput = document.getElementById('esp-ip');
+
+        btnConnect.addEventListener('click', () => {
+            const ip = ipInput.value.trim();
+            if (!ip) {
+                alert("Please enter the ESP32 IP address first.");
+                return;
             }
+            espIpAddress = ip;
+            btnConnect.innerText = "✅ Linked";
+            btnConnect.style.backgroundColor = "#555";
+            sendEspCommand('on'); // Test connection by turning it on
         });
 
-        async function sendSerialData(data) {
-            if (writer) {
-                const encoder = new TextEncoder();
-                await writer.write(encoder.encode(data));
+        // The new function that talks to the ESP32 over WiFi
+        async function sendEspCommand(command) {
+            if (!espIpAddress) return; // Don't do anything if IP isn't set yet
+
+            try {
+                // This sends a background HTTP request to http://192.168.1.X/on or /off
+                await fetch(`http://${espIpAddress}/${command}`, {
+                    method: 'GET',
+                    mode: 'cors' // Requires the ESP32 to have CORS headers
+                });
+            } catch (err) {
+                console.error("Failed to reach ESP32:", err);
+                // We don't use alert() here so we don't spam the user if a frame drops
             }
         }
 
         function updateLEDUI(state) {
             if (ledIsOn === state) return; 
             ledIsOn = state;
+            
             const statusEl = document.getElementById('led-status');
             statusEl.innerText = state ? "ON" : "OFF";
             statusEl.className = state ? "led-on" : "led-off";
-            sendSerialData(state ? '1' : '0');
+            
+            // Send 'on' or 'off' command to ESP32
+            sendEspCommand(state ? 'on' : 'off');
         }
 
-        // --- 2. GLOBAL VARIABLES ---
+        // --- 2. GLOBAL VARIABLES & UI ---
         let currentMode = "EYE";
         let handLandmarker;
         let faceLandmarker;
@@ -202,14 +166,8 @@
                 });
 
                 loadingText.innerText = "Starting Camera...";
-                
-                // NEW: Request facingMode: 'user' for mobile front cameras, and use 'ideal' resolutions
                 const stream = await navigator.mediaDevices.getUserMedia({ 
-                    video: { 
-                        width: { ideal: 640 }, 
-                        height: { ideal: 480 },
-                        facingMode: "user" 
-                    } 
+                    video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" } 
                 });
                 video.srcObject = stream;
                 
